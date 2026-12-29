@@ -1,9 +1,72 @@
 {
-  "loose": ["market"],
-  "ignore": ["spray", "foam-beads", "sparks", "smoke", "muzzle-flash", "shots", "lamp-beam"],
+  "loose": [
+    "market",
+    "fish-market",
+    "packing-hall",
+    "cold-store",
+    "sump"
+  ],
+  "ignore": [
+    "casings",
+    "foam-beads",
+    "goo",
+    "lamp-beam",
+    "mist",
+    "muzzle-flash",
+    "shots",
+    "smoke",
+    "sparks",
+    "spray"
+  ],
   "meant": [
-    { "a": "crushed-ice*", "b": "crushed-ice*", "upTo": 0.17, "why": "Chunks lie packed together in the heaps and boxes", "approved": false },
-    { "a": "crushed-ice*", "b": "ice-*", "upTo": 0.17, "why": "The surface under the chunks fills the heap", "approved": false },
-    { "a": "shell-shards*", "b": "*", "upTo": 0.12, "why": "Thumbnail-sized debris is not kept apart from other debris", "approved": false }
+    {
+      "a": "crushed-ice*",
+      "b": "crushed-ice*",
+      "upTo": 0.17,
+      "why": "Chunks lie packed together in the heaps and boxes",
+      "approved": false
+    },
+    {
+      "a": "crushed-ice*",
+      "b": "ice-*",
+      "upTo": 0.17,
+      "why": "The surface under the chunks fills the heap",
+      "approved": false
+    },
+    {
+      "a": "shell-shards*",
+      "b": "*",
+      "upTo": 0.12,
+      "why": "Thumbnail-sized debris is not kept apart from other debris",
+      "approved": false
+    },
+    {
+      "a": "landlord*",
+      "b": "pit-water",
+      "upTo": 2.2,
+      "why": "The boss climbs out of the water and sinks back into it",
+      "approved": false
+    },
+    {
+      "a": "landlord*",
+      "b": "pit-shaft",
+      "upTo": 1.6,
+      "why": "Hidden under the water: the boss is wider than the shaft below",
+      "approved": false
+    },
+    {
+      "a": "stack*body",
+      "b": "stack*foot",
+      "upTo": 0.26,
+      "why": "The legs disappear into the soft body of whichever one is at the bottom",
+      "approved": false
+    },
+    {
+      "a": "crumb*body",
+      "b": "crumb*foot",
+      "upTo": 0.26,
+      "why": "The legs disappear into the soft body",
+      "approved": false
+    }
   ]
 }

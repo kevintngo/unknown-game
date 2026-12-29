@@ -209,7 +209,7 @@ export class Hero {
   tip(i, out) { return out.copy(this.scarf[i].pts[Math.max(0, this.shown() - 1)]); }
 
   update(dt, s) {
-    const { pos, walk, slide, aim, aimPitch = 0 } = s;
+    const { pos, walk, slide, aim, aimPitch = 0, belt = 0 } = s;
     this.time += dt;
     this.kick *= Math.exp(-9 * dt);
     this.down = lerp(this.down, s.down ? 1 : 0, damp(7, dt));
@@ -233,7 +233,7 @@ export class Hero {
     this.stepped = false;
     for (const f of this.feet) {
       const other = this.feet[f.s > 0 ? 1 : 0];
-      f.at.x += slide.x * dt; f.at.z += slide.z * dt; f.from.x += slide.x * dt; f.from.z += slide.z * dt;
+      f.at.x += (slide.x + belt) * dt; f.at.z += slide.z * dt; f.from.x += (slide.x + belt) * dt; f.from.z += slide.z * dt;
       const fs = Math.sin(facing), fc = Math.cos(facing), spread = 0.17 + brace, ahead = down * 0.4;
       const rx = pos.x + fc * f.s * spread + fs * ahead, rz = pos.z - fs * f.s * spread + fc * ahead;
       if (f.t < 0) {
@@ -387,7 +387,9 @@ export class Hero {
     ball(g[12] + ax * u, g[13] + ay * u, g[14] + az * u, 0.17 + r);
     for (const a of this.arms) for (const e of a.elbow) ball(e.x, e.y, e.z, 0.085 + r);
     const n = NECK + 0.34;
-    ball(bx + ux * n, by + uy * n, bz + uz * n, 0.35 + r);
+    ball(bx + ux * n, by + uy * n, bz + uz * n, 0.37 + r);
+    const f = this.head.g.matrixWorld.elements;                                            // cheeks and snout
+    ball(f[12] + f[4] * 0.2 + f[8] * 0.28, f[13] + f[5] * 0.2 + f[9] * 0.28, f[14] + f[6] * 0.2 + f[10] * 0.28, 0.22 + r);
     if (p.y < 0.05) p.y = 0.05;
   }
 

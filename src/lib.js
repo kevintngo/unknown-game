@@ -262,7 +262,7 @@ export class Tube {
 // ---- Materials ----
 
 /** Vertex-coloured skin with fine surface grain and a rim of light so it reads against the floor. */
-export function skin({ rough = 0.75, metal = 0, grain = 0, grainScale = 30, stretch = 1, rim = 0.25, rimHex = '#9fd0ff', coat = 0, sheen = 0, env = 1, side = THREE.FrontSide, white } = {}) {
+export function skin({ rough = 0.75, metal = 0, grain = 0, grainScale = 30, stretch = 1, rim = 0.25, rimHex = '#9fd0ff', coat = 0, sheen = 0, env = 1, side = THREE.FrontSide, white, glow = false } = {}) {
   const M = coat || sheen ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
   const m = new M({ vertexColors: !white, roughness: rough, metalness: metal, side, envMapIntensity: env });
   if (white) m.color.set(white);
@@ -292,9 +292,10 @@ export function skin({ rough = 0.75, metal = 0, grain = 0, grainScale = 30, stre
         diffuseColor.rgb *= .93 + .1 * g0; }` : ''}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       { float f = pow(1. - clamp(dot(normal, normalize(vViewPosition)), 0., 1.), 3.);
-        totalEmissiveRadiance += vec3(${r.toFixed(3)}, ${g.toFixed(3)}, ${b.toFixed(3)}) * f * ${(rim * 0.42).toFixed(3)} + vec3(1., .85, .6) * uFlash; }`);
+        totalEmissiveRadiance += vec3(${r.toFixed(3)}, ${g.toFixed(3)}, ${b.toFixed(3)}) * f * ${(rim * 0.42).toFixed(3)} + vec3(1., .85, .6) * uFlash; }
+      ${glow ? '{ float g = max(vColor.r, max(vColor.g, vColor.b)); if (g > 1.02) { totalEmissiveRadiance += vColor.rgb * smoothstep(1., 1.6, g) * .62; diffuseColor.rgb *= .3; } }' : ''}`);
   };
-  m.customProgramCacheKey = () => ['skin', grain, grainScale, stretch, rim, rimHex].join();
+  m.customProgramCacheKey = () => ['skin', grain, grainScale, stretch, rim, rimHex, glow].join();
   return m;
 }
 

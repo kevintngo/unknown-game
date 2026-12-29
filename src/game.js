@@ -1,11 +1,24 @@
 // The rules: moving, shooting, waves, hits, scarf, score. No drawing to screen and no page access here.
 import * as THREE from 'three';
 import { TAU, clamp, lerp, damp, turn, rand, pick, rgb, tinted, skin, knitTexture, mesh, group } from './lib.js';
-import { Market, ARENA, HEAPS } from './market.js';
+import { Market, ROOMS, LAST } from './market.js';
 import { Hero, LIVES } from './hero.js';
-import { Whelk, Puffer, Eel, Scallop, pearlSkin } from './foes.js';
+import { Stack, Bouncer, Peeker, Puffer, Scallop, pearlSkin } from './foes.js';
+import { Boss } from './boss.js';
+import { Paths } from './paths.js';
 
+/** The last wave of each room. When it is beaten, the way out opens. */
+const ENDS = [4, 8, 12, 13];
+const WAVES = [
+  { stack: 2 }, { stack: 2, puffer: 2 }, { bouncer: 1, stack: 2 }, { jumbo: 1, stack: 2 },
+  { crumb: 7, scallop: 1 }, { stack: 3, puffer: 3 }, { bouncer: 1, scallop: 2, crumb: 4 }, { bouncer: 2, stack: 2, crumb: 4 },
+  { peeker: 3 }, { peeker: 3, scallop: 2, crumb: 4 }, { peeker: 4, bouncer: 1, puffer: 2 }, { jumbo: 1, peeker: 4, stack: 2 },
+  { boss: 1 },
+];
 const SPEED = 5.9, RATE = 0.23, SHOT = 25, REACH = 0.42;
+
+/** When each lamp in a new room clunks on. */
+export const LAMPS = [0.25, 0.7, 1.05, 1.5];
 
 /** A fixed pool of small flying things drawn in one go. */
 class Bits {
@@ -41,6 +54,7 @@ class Bits {
         q.p.y = low;
         if (q.v.y < -1.2) { q.v.y *= -this.bounce; q.v.x *= 0.7; q.v.z *= 0.7; q.w *= 0.5; } else { q.v.y = 0; const g = Math.exp(-5 * dt); q.v.x *= g; q.v.z *= g; q.w *= g; if (this.solid) { const k = 1 - Math.exp(-16 * dt); q.a += (Math.round(q.a / Math.PI) * Math.PI - q.a) * k; q.b += (Math.round(q.b / Math.PI) * Math.PI - q.b) * k; } }
       }
+      if (market && q.p.y <= low + 0.01) { const c = market.carry(q.p.x, q.p.z); if (c) q.p.x += c * dt; }
       if (this.solid && market) {
         market.collide(q.p, q.s, { low: false });
         if (movers && q.p.y < 0.7) for (const m of movers) {
@@ -51,7 +65,7 @@ class Bits {
       q.a += q.w * dt; q.b += q.w * 0.7 * dt;
       const s = q.s * clamp(q.life / (this.fade * q.max));
       o.position.copy(q.p);
-      if (this.stretch) { o.scale.set(s, s, s * (1 + q.v.length() * this.stretch)); o.lookAt(this.look.copy(q.p).add(q.v)); } else { o.scale.setScalar(s); o.rotation.set(q.a, q.b, 0); }
+      if (this.stretch) { o.scale.set(s, s, s * (1 + q.v.length() * this.stretch)); o.lookAt(this.look.copy(q.p).add(q.v)); } else { o.scale.setScalar(s); if (this.yawed) o.rotation.set(q.a, q.b + q.max * 40, 0, 'YXZ'); else o.rotation.set(q.a, q.b, 0); }
       o.updateMatrix();
       if (q.c) this.mesh.setColorAt(n, q.c);
       if (this.ages) { q.s += dt * 0.5; this.ages.array[n] = 1 - clamp(q.life / q.max); }
@@ -79,6 +93,7 @@ export class Game {
     this.scene = new THREE.Scene();
     this.scene.name = 'fish-market';
     this.market = new Market(this.scene);
+    this.paths = new Paths(this.market);
     this.hero = new Hero();
     this.scene.add(this.hero.group);
     this.foes = []; this.shots = []; this.pearls = []; this.queue = []; this.yarn = null;
@@ -99,9 +114,14 @@ export class Game {
     this.smoke.ages = new THREE.InstancedBufferAttribute(new Float32Array(60), 1);
     this.smoke.mesh.geometry.setAttribute('aAge', this.smoke.ages);
 
+    this.goo = new Bits(s, 'goo', 150, new THREE.IcosahedronGeometry(1, 2), new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.18, clearcoat: 1, envMapIntensity: 1.6 }), { bounce: 0.12, drag: 0.8, gravity: 17, stretch: 0.05, shadow: true, tinted: true, floor: 0.75, fade: 0.35 });
+    this.brass = new Bits(s, 'casings', 40, new THREE.CylinderGeometry(0.6, 0.6, 1.9, 10).rotateZ(Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#d9a04a', metalness: 1, roughness: 0.25, envMapIntensity: 1.8 }), { bounce: 0.42, drag: 0.5, shadow: true, solid: true, yawed: true, fade: 0.1 });
+
     // Shots and pearls
     const ball = new THREE.SphereGeometry(1, 16, 12), hot = new THREE.MeshBasicMaterial({ color: new THREE.Color(8, 2.9, 0.55) });
     this.shotMesh = new THREE.InstancedMesh(ball, hot, 24); this.shotMesh.name = 'shots'; this.shotMesh.frustumCulled = false; s.add(this.shotMesh);
+    this.rings = [];
+    this.market.onClang = (g) => { this.say('grate', g.x, 1); this.shake(0.15); this.splash(g.x, g.z, 8, 2); };
     this.pearlMesh = new THREE.InstancedMesh(ball, pearlSkin(), 40); this.pearlMesh.name = 'pearls'; this.pearlMesh.frustumCulled = false; this.pearlMesh.castShadow = true; s.add(this.pearlMesh);
 
     // Muzzle flash: a ragged star of hot gas
@@ -136,27 +156,43 @@ export class Game {
     this.yarnMesh = mesh(yg, skin({ rough: 0.9, rim: 0.8, rimHex: '#9ff4ff' }), 'yarn-ball'); this.yarnMesh.visible = false; s.add(this.yarnMesh);
   }
 
-  reset() {
+  /** Starts at the first wave of a room, with the score you walked in with. */
+  reset(room = 0, score = 0) {
     for (const f of this.foes) if (!f.gone) f.unmount();
-    this.foes.length = this.shots.length = this.pearls.length = this.queue.length = 0;
-    for (const b of [this.drops, this.beads, this.embers, this.chips, this.smoke]) b.clear();
+    this.foes.length = this.shots.length = this.pearls.length = this.queue.length = this.rings.length = 0;
+    for (const b of [this.drops, this.beads, this.embers, this.chips, this.smoke, this.goo, this.brass]) b.clear();
     for (const s of this.scraps) { s.on = false; s.o.visible = false; }
-    for (const g of this.market.grates) { g.want = 0; g.busy = false; }
-    this.yarn = null; this.yarnMesh.visible = false;
-    Object.assign(this, { wave: 0, score: 0, lives: LIVES, over: false, started: false, cool: 0, pause: 0.9, overT: 0, moved: 0, fired: 0 });
-    const p = this.player;
-    p.pos.set(0, 0, 0.6); p.walk.set(0, 0, 0); p.slide.set(0, 0, 0); p.aim = 0.5; p.hurt = 0; p.safe = 1.2;
-    this.hero.reset(0, 0.6);
-    this.market.restBoard();
+    this.market.resetGrates(); this.market.resetDoors(room); this.market.tidy();
+    this.yarn = null; this.yarnMesh.visible = false; this.boss = null;
+    Object.assign(this, { room, bank: score, wave: room ? ENDS[room - 1] : 0, score, lives: LIVES, over: false, won: false, started: false, cool: 0, pause: room ? 1.8 : 0.9, overT: 0, moved: 0, fired: 0, wayOut: false, wayT: 0, lampT: room ? 0 : 99, healed: 0 });
+    const p = this.player, x = room ? ROOMS[room].x0 + 2.2 : 0, z = room ? 1.7 : 0.6;
+    p.pos.set(x, 0, z); p.walk.set(0, 0, 0); p.slide.set(0, 0, 0); p.aim = room ? 1.4 : 0.5; p.hurt = 0; p.safe = 1.2;
+    this.hero.reset(x, z);
+    this.market.attend(x);
+    this.market.restBoard(room);
     this.boardFly = null;
     this.showScore();
+  }
+  /** The mouse has walked through the doorway: the shutter comes down behind it. */
+  enter(room) {
+    this.room = room; this.bank = this.score; this.wayOut = false; this.pause = room === LAST ? 2.6 : 2.0;
+    this.market.doors[room * 2 - 1].want = 0; this.say('shutter', this.market.doors[room * 2 - 1].x);
+    for (const f of this.foes) if (f.pos.x < ROOMS[room].x0 - 4 && !f.gone) f.unmount();
+    this.yarn = null; this.yarnMesh.visible = false;
   }
   showScore() { this.market.write(this.score, this.best ? `Best ${this.best}` : ''); }
   say(name, x = this.player.pos.x, power = 1) { this.sound(name, clamp((x - this.player.pos.x) / 12, -1, 1), power); }
   shake(a) { this.trauma = Math.min(1, this.trauma + a); }
 
   // ---- Little effects ----
-  splash(x, z, n, up) { for (let i = 0; i < n; i++) { const a = rand(TAU), v = rand(0.5, 1) * up * 0.7; this.drops.add(x + Math.cos(a) * 0.2, 0.06, z + Math.sin(a) * 0.2, Math.cos(a) * v, rand(0.5, 1.1) * up, Math.sin(a) * v, rand(0.018, 0.045), rand(0.4, 0.8)); } }
+  /** A ripple that spreads through the puddles. */
+  ring(x, z, a, wait = 0) { if (this.rings.length > 7) this.rings.shift(); this.rings.push({ x, z, a, t: -wait }); }
+  /** A monster comes apart into jelly. */
+  burst(x, y, z, { hex, dark, pale }, size) {
+    for (let i = 0; i < 16 * size; i++) { const a = rand(TAU), v = rand(1, 5); this.goo.add(x + Math.cos(a) * 0.2 * size, y + rand(0, 0.3), z + Math.sin(a) * 0.2 * size, Math.cos(a) * v, rand(2, 7), Math.sin(a) * v, rand(0.035, 0.12) * Math.sqrt(size), rand(0.7, 1.7), pick([hex, hex, dark, pale])); }
+    this.puffs(x, y, z, 3, 0.35 * size); this.ring(x, z, 0.7);
+  }
+  splash(x, z, n, up) { if (n > 3) this.ring(x, z, Math.min(1, n / 20)); for (let i = 0; i < n; i++) { const a = rand(TAU), v = rand(0.5, 1) * up * 0.7; this.drops.add(x + Math.cos(a) * 0.2, 0.06, z + Math.sin(a) * 0.2, Math.cos(a) * v, rand(0.5, 1.1) * up, Math.sin(a) * v, rand(0.018, 0.045), rand(0.4, 0.8)); } }
   spray(x, y, z, n, v) { for (let i = 0; i < n; i++) this.drops.add(x, y, z, rand(-v, v), rand(0, v), rand(-v, v), rand(0.018, 0.04), rand(0.4, 0.7)); }
   sparkle(x, y, z, n = 9) { for (let i = 0; i < n; i++) this.embers.add(x, y, z, rand(-4, 4), rand(1, 5), rand(-4, 4), rand(0.012, 0.026), rand(0.15, 0.4)); }
   shards(x, y, z, n, colours, size, dx = 0, dz = 0) { for (let i = 0; i < n; i++) this.chips.add(x + rand(-0.3, 0.3), y + rand(0, 0.3), z + rand(-0.3, 0.3), dx * 4 + rand(-4, 4), rand(2, 6), dz * 4 + rand(-4, 4), rand(0.4, 1) * size, rand(2.5, 4.5), pick(colours)); this.spray(x, y, z, 14, 4); }
@@ -164,38 +200,31 @@ export class Game {
 
   // ---- Waves ----
   plan(n) {
-    const list = [], add = (kind, k) => { for (let i = 0; i < k; i++) list.push(kind); };
-    if (n === 1) add('whelk', 3);
-    else if (n === 2) { add('whelk', 3); add('puffer', 2); }
-    else if (n === 3) { add('eel', 1); add('whelk', 3); }
-    else if (n === 4) { add('scallop', 2); add('puffer', 3); }
-    else if (n % 5 === 0) { add('jumbo', 1); add('whelk', 2 + Math.floor(n / 5)); add('eel', Math.floor(n / 10)); }
-    else { let left = 4 + n * 1.25; const cost = { whelk: 1, puffer: 1.2, scallop: 1.6, eel: 2.6 }; while (left > 0) { const k = pick(['whelk', 'whelk', 'puffer', 'puffer', 'scallop', 'eel']); list.push(k); left -= cost[k]; } }
+    const list = Object.entries(WAVES[n - 1]).flatMap(([kind, k]) => Array(k).fill(kind));
     for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(rand(i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
     return list;
   }
   nextWave() { this.wave++; this.plan(this.wave).forEach((kind, i) => this.queue.push({ kind, at: this.time + 0.25 + i * Math.max(0.35, 0.85 - this.wave * 0.03) })); }
   spawn(kind) {
-    if (kind === 'eel') {
-      const free = this.market.grates.filter((g) => !g.busy);
-      if (!free.length) { this.queue.push({ kind, at: this.time + 1.5 }); return; }
-      const far = free.sort((a, b) => this.away(b) - this.away(a))[0];
-      if (this.away(far) < 2.6 || this.foes.some((o) => o.alive && !o.leap && o.circles().some((c) => Math.hypot(c.x - far.x, c.z - far.z) < c.r + 1.4))) { this.queue.push({ kind, at: this.time + 0.8 }); return; }
+    if (kind === 'boss') { this.boss = new Boss(this); this.foes.push(this.boss); return; }
+    if (kind === 'bouncer') {
+      const far = this.market.grates.filter((g) => !g.busy).sort((a, b) => this.away(b) - this.away(a))[0];
+      if (!far || this.away(far) < 2.6 || this.foes.some((o) => o.alive && o.circles().some((c) => Math.hypot(c.x - far.x, c.z - far.z) < c.r + 1.4))) { this.queue.push({ kind, at: this.time + 0.9 }); return; }
       far.busy = true;
-      this.foes.push(new Eel(this, far));
+      this.foes.push(new Bouncer(this, far));
       return;
     }
-    const spots = [...HEAPS].sort((a, b) => this.away(b) - this.away(a)).slice(0, 5).sort(() => rand() - 0.5);
-    const f = kind === 'whelk' ? new Whelk(this, spots[0].x, spots[0].z) : kind === 'scallop' ? new Scallop(this, spots[0].x, spots[0].z) : new Puffer(this, spots[0].x, spots[0].z, kind === 'jumbo');
+    const spots = [...this.market.heaps].sort((a, b) => this.away(b) - this.away(a)).slice(0, 5).sort(() => rand() - 0.5), { x, z } = spots[0], mid = ROOMS[this.room].mid;
+    const f = kind === 'stack' ? new Stack(this, x, z) : kind === 'crumb' ? new Stack(this, x, z, { tiers: 1, size: 0.72 }) : kind === 'peeker' ? new Peeker(this, x, z) : kind === 'scallop' ? new Scallop(this, x, z) : new Puffer(this, x, z, kind === 'jumbo');
     // Find a heap with open floor in front of it, and no box to fly through on the way there.
     const wide = f.r + (f.parts.length ? 0.45 : 0.05);
     let to = null, h = null;
     for (const s of spots) {
       const open = (x, z) => { for (let u = 0.2; u <= 1; u += 0.2) { const px = lerp(s.x, x, u), pz = lerp(s.z, z, u); if (this.market.gap(px, pz, true) < wide || (u > 0.7 && this.market.gap(px, pz) < wide * u)) return false; } return true; };
       for (let i = 0; i < 24 && !to; i++) {
-        const a = Math.atan2(-s.x, -s.z) + rand(-0.6, 0.6) * (1 + i / 12), d = s.r * 1.04 + wide + rand(0.2, 1.2), x = s.x + Math.sin(a) * d, z = s.z + Math.cos(a) * d;
-        if (Math.abs(x) < ARENA.x - wide && z > ARENA.back + wide && z < ARENA.front - wide && open(x, z) && Math.hypot(x - this.player.pos.x, z - this.player.pos.z) > wide + 1.6
-          && this.foes.every((o) => o.kind === 'eel' ? o.circles().every((c) => Math.hypot(c.x - x, c.z - z) > c.r + wide) : Math.hypot((o.leap?.to ?? o.pos).x - x, (o.leap?.to ?? o.pos).z - z) > o.r + wide + 0.45)) { to = { x, z }; h = s; }
+        const a = Math.atan2(mid - s.x, -s.z) + rand(-0.6, 0.6) * (1 + i / 12), d = s.r * 1.04 + wide + rand(0.2, 1.2), x = s.x + Math.sin(a) * d, z = s.z + Math.cos(a) * d;
+        if (this.market.inside(x, z, wide) && open(x, z) && Math.hypot(x - this.player.pos.x, z - this.player.pos.z) > wide + 1.6
+          && this.foes.every((o) => o.kind === 'boss' ? o.circles().every((c) => Math.hypot(c.x - x, c.z - z) > c.r + wide) : Math.hypot((o.leap?.to ?? o.pos).x - x, (o.leap?.to ?? o.pos).z - z) > o.r + wide + 0.45)) { to = { x, z }; h = s; }
       }
       if (to) break;
     }
@@ -205,15 +234,23 @@ export class Game {
     for (let i = 0; i < 16; i++) { const a = rand(TAU), v = rand(1, 3.4); this.chips.add(h.x + Math.cos(a) * h.r * 0.8, h.r * 0.45, h.z + Math.sin(a) * h.r * 0.8, Math.cos(a) * v, rand(3, 6), Math.sin(a) * v, rand(0.05, 0.12), rand(1.5, 3), '#d8eef5'); }
     this.say('ice', h.x);
   }
+  /** One of everything, for the view to get ready. */
+  zoo() {
+    const [x, z] = [0, 0], g = this.market.allGrates[0];
+    return [new Stack(this, x, z), new Peeker(this, x, z), new Scallop(this, x, z), new Puffer(this, x, z), new Bouncer(this, g), new Boss(this)].map((f) => { f.group.visible = true; return f; });
+  }
   away(q) { return Math.hypot(q.x - this.player.pos.x, q.z - this.player.pos.z); }
 
-  defeated(foe, sound) {
-    this.score += foe.points;
+  tally(n) {
+    this.score += n;
     if (this.score > this.best) { this.best = this.score; this.saveBest(this.best); }
+    if (!this.over) this.showScore();
+  }
+  defeated(foe, sound, points = foe.points) {
+    this.tally(points);
     this.say(sound, foe.pos.x);
     this.shake(foe.jumbo ? 0.7 : 0.22);
     this.freeze = Math.max(this.freeze, foe.jumbo ? 0.12 : 0.035);
-    if (!this.over) this.showScore();
   }
 
   spit(x, y, z, a, from) {
@@ -235,17 +272,19 @@ export class Game {
     for (let i = 0; i < 5; i++) this.embers.add(m.x, m.y, m.z, dx * rand(5, 12) + rand(-2, 2), rand(-0.5, 2.5), dz * rand(5, 12) + rand(-2, 2), rand(0.01, 0.022), rand(0.12, 0.3));
     this.market.blast(m.x + dx * 0.4, m.z + dz * 0.4, 1.1, 2.2);
     for (const l of this.market.lamps) l.swing = Math.min(0.05, l.swing + 0.004);
+    { const c = Math.cos(a), n = Math.sin(a); this.brass.add(m.x - dx * 0.75 + c * 0.15, m.y + 0.12, m.z - dz * 0.75 - n * 0.15, c * rand(1.6, 2.6) - dx, rand(2.6, 3.8), -n * rand(1.6, 2.6) - dz, 0.05, rand(3, 5)); }
     this.say('shot', m.x);
   }
   struck(s, kind) {
     const x = s.x - s.dx * 0.15, z = s.z - s.dz * 0.15;
     if (kind === 'foam') { for (let i = 0; i < 16; i++) this.beads.add(x, s.y, z, -s.dx * rand(1, 5) + rand(-2.4, 2.4), rand(0.5, 4), -s.dz * rand(1, 5) + rand(-2.4, 2.4), rand(0.018, 0.045), rand(1, 2.4)); this.say('foam', x); }
-    else { this.sparkle(x, s.y, z, 12); this.puffs(x, s.y, z, 1, 0.16); this.say(kind === 'foe' ? 'thump' : 'crate', x); }
+    else { this.sparkle(x, s.y, z, 12); this.puffs(x, s.y, z, 1, 0.16); this.say(kind === 'foe' ? 'thump' : kind === 'drum' ? 'drum' : kind === 'ice' ? 'chink' : 'crate', x); }
   }
 
   /** The scarf lies over loose ice, not through it. */
   drape = (p) => {
-    if (p.y < 1.5) this.market.collide(p, 0.13, { low: false });
+    if (p.y < (this.room === 2 ? 2.4 : 1.65)) this.market.collide(p, 0.13, { low: false });
+    if (p.y < 1.1) for (const f of this.foes) if (!f.gone && f.y < 0.5) for (const c of f.circles()) { const dx = p.x - c.x, dz = p.z - c.z, l = Math.hypot(dx, dz) || 1e-3, need = c.r + 0.07; if (l < need) { p.x += (dx / l) * (need - l); p.z += (dz / l) * (need - l); } }
     if (p.y > 0.5) return;
     for (const c of this.market.loose) {
       const dx = p.x - c.x, dz = p.z - c.z, need = c.s + 0.13;
@@ -270,20 +309,30 @@ export class Game {
   finish() {
     this.over = true; this.overT = 0; this.queue.length = 0; this.slow = 1;
     this.say('sold');
+    this.callBoard();
+  }
+  /** The pit is empty, and the market can open again. */
+  win() {
+    this.over = this.won = true; this.overT = 0; this.queue.length = 0; this.boss = null;
+    for (const f of this.foes) if (f.alive) f.hit(9, 0, 1, 'end');
+    this.say('won');
+    this.callBoard();
+  }
+  callBoard() {
     // The nearest clear patch of floor, in front of the mouse if there is one.
-    const p = this.player.pos; let spot = { x: 0, z: 1 }, best = 1e9;
+    const p = this.player.pos, m = this.market; let spot = { x: ROOMS[this.room].mid, z: 1 }, best = 1e9;
     for (let d = 2.3; d <= 6; d += 0.4) for (let i = 0; i < 16; i++) {
       const a = (i / 16) * TAU, q = { x: p.x + Math.sin(a) * d, z: p.z + Math.cos(a) * d }, cost = d + (1 - Math.cos(a)) * 0.35;
-      if (cost < best && this.market.gap(q.x, q.z) > 1.35 && Math.abs(q.x) < ARENA.x - 1.3 && q.z < ARENA.front - 1.2 && q.z > ARENA.back + 1.2) { best = cost; spot = q; }
+      if (cost < best && m.gap(q.x, q.z) > 1.35 && m.inside(q.x, q.z, 1.25) && !m.carry(q.x, q.z - 1) && !m.carry(q.x, q.z + 1)) { best = cost; spot = q; }
     }
-    this.boardFly = { from: this.market.board.position.clone(), to: new THREE.Vector3(spot.x, 0.05, spot.z), t: -0.55, spot };
+    this.boardFly = { from: m.board.position.clone(), to: new THREE.Vector3(spot.x, 0.05, spot.z), t: -0.55, spot };
   }
   flyBoard(dt) {
     const b = this.boardFly;
     if (!b || b.done) return;
     b.t += dt / 0.75;
     if (b.t < 0) return;
-    if (!b.written) { b.written = true; this.market.write('Sold', this.score && this.score === this.best ? `Best ${this.score}` : `${this.score}`); }
+    if (!b.written) { b.written = true; this.market.write(this.won ? 'Open' : 'Sold', this.score && this.score === this.best ? `Best ${this.score}` : `${this.score}`); }
     const u = Math.min(1, b.t), m = this.market.board;
     m.position.lerpVectors(b.from, b.to, u); m.position.y += Math.sin(u * Math.PI) * 3.2;
     m.rotation.set(lerp(-this.market.boardLean, -Math.PI / 2 - TAU, u), 0, 0);
@@ -307,7 +356,7 @@ export class Game {
 
     if (this.over) {
       this.overT += dt;
-      if (this.overT > 1.6 && input.again) { this.reset(); this.started = true; return; }
+      if (this.overT > 1.6 && input.again) { if (this.won) this.reset(); else this.reset(this.room, this.bank); this.started = true; return; }
     } else if (!this.started) { if (input.mx || input.mz || input.fire) this.started = true; }
 
     // Move
@@ -316,27 +365,33 @@ export class Game {
     if (l < 0.05 || this.over) { if (Math.hypot(p.walk.x, p.walk.z) < 0.05) p.walk.set(0, 0, 0); } else this.moved += dt;
     const sf = Math.exp(-(this.over ? 3 : 5.2) * dt); p.slide.x *= sf; p.slide.z *= sf;
     if (Math.hypot(p.slide.x, p.slide.z) > 2.6 && rand() < dt * 30) this.splash(p.pos.x, p.pos.z, 1, 1.3);
-    p.pos.x += (p.walk.x + p.slide.x) * dt; p.pos.z += (p.walk.z + p.slide.z) * dt;
+    const belt = this.market.carry(p.pos.x, p.pos.z);
+    p.pos.x += (p.walk.x + p.slide.x + belt) * dt; p.pos.z += (p.walk.z + p.slide.z) * dt;
     if (!this.over && (input.ax || input.az)) p.aim = Math.atan2(input.ax, input.az);
     if (this.over) p.aim += turn(p.aim, 0.25) * damp(3.2, dt);   // sits down facing us
     this.holdOff();
+    this.passage(dt);
 
     if (input.fire && !this.over && this.cool <= 0) this.shoot();
 
     // Waves
     if (this.started && !this.over) {
       for (let i = this.queue.length - 1; i >= 0; i--) if (this.queue[i].at <= this.time) { const [q] = this.queue.splice(i, 1); this.spawn(q.kind); }
-      if (!this.queue.length && !this.foes.some((f) => f.alive)) {
+      if (!this.queue.length && !this.foes.some((f) => f.alive) && !this.wayOut) {
         if (this.pause === null) { this.pause = 1.6; if (this.wave > 0) { this.say('clear'); if (this.lives < LIVES) this.rollYarn(); } }
         this.pause -= dt;
-        if (this.pause <= 0) { this.pause = null; this.nextWave(); }
+        if (this.pause <= 0) {
+          this.pause = null;
+          if (this.wave < ENDS[this.room]) this.nextWave();
+          else if (this.room < LAST) { const d = this.market.doors[this.room * 2]; this.wayOut = true; this.wayT = 0; d.want = 1; this.say('shutter', d.x); this.shake(0.2); }
+        }
       }
     }
 
     this.moveFoes(dt);
     // Drawn poses come last, once everybody has been moved out of everybody else's way.
-    this.hero.update(dt, { pos: p.pos, walk: p.walk, slide: p.slide, aim: p.aim, hurt: p.hurt, down: this.over, drape: this.drape });
-    if (this.hero.stepped) { this.say('step', p.pos.x, 0.5); if (rand() < 0.5) this.splash(p.pos.x, p.pos.z, 1, 0.9); }
+    this.hero.update(dt, { pos: p.pos, walk: p.walk, slide: p.slide, aim: p.aim, hurt: p.hurt, down: this.over && !this.won, drape: this.drape, belt });
+    if (this.hero.stepped) { this.say('step', p.pos.x, 0.5); if (rand() < 0.5) { this.splash(p.pos.x, p.pos.z, 1, 0.9); this.ring(p.pos.x, p.pos.z, 0.28); } }
     this.moveShots(dt);
     this.movePearls(dt);
     this.moveYarn(dt);
@@ -351,36 +406,47 @@ export class Game {
     if (this.boardFly?.done) movers.push({ x: this.boardFly.to.x, z: this.boardFly.to.z, y: 0, r: 1.35, vx: 0, vz: 0 });
     this.market.update(dt, movers);
 
-    for (const b of [this.drops, this.beads, this.embers, this.chips]) b.draw(dt, this.market, movers);
+    for (const b of [this.drops, this.beads, this.embers, this.chips, this.goo, this.brass]) b.draw(dt, this.market, movers);
     this.smoke.draw(dt);
     const b = this.burstMesh;
     b.visible = this.flash > 0.35;
     if (b.visible) { b.position.copy(this.hero.muzzle); b.rotation.set(0, p.aim, this.flashRoll, 'YXZ'); b.scale.setScalar(0.5 + this.flash * 0.45); }
   }
 
+  /** Doorways, lamps coming on, drips from the roof, ripples. */
+  passage(dt) {
+    const p = this.player, m = this.market, was = m.zone;
+    m.attend(p.pos.x);
+    if (m.zone !== was && !this.boardFly) { m.restBoard(m.zone); this.lampT = m.zone > this.room ? -0.2 : 99; }
+    if (this.wayOut) { this.wayT += dt; if (p.pos.x > ROOMS[this.room + 1].x0 + 1.4) this.enter(this.room + 1); }
+    const t0 = this.lampT; this.lampT += dt;
+    for (const [i, at] of LAMPS.entries()) if (t0 < at && this.lampT >= at) { const l = m.lamps[Math.min(i, 2)]; this.say('lamp', l.x, 1 - i * 0.15); }
+    for (let i = this.rings.length - 1; i >= 0; i--) if ((this.rings[i].t += dt) > 1.5) this.rings.splice(i, 1);
+    if (rand() < dt * 0.3) { const x = p.pos.x + rand(-7, 7), z = p.pos.z + rand(-4, 3); if (m.inside(x, z, 0.5) && m.gap(x, z) > 0.2) { this.drops.add(x, 5.4, z, 0, -2, 0, 0.035, 0.8); this.ring(x, z, 0.55, 0.76); } }
+  }
+
   moveFoes(dt) {
     const F = this.foes, p = this.player;
+    for (const f of F) { f.carried = f.kind !== 'boss' && f.y > -0.05 && f.y < 0.05 && !f.leap && f.state !== 'wait' ? this.market.carry(f.pos.x, f.pos.z) : 0; f.pos.x += f.carried * dt; }
     for (let i = 0; i < F.length; i++) { F[i].update(dt); }
     for (let i = 0; i < F.length; i++) {
       const a = F[i];
       if (a.gone || !a.alive) continue;
-      if (a.leap) { for (const b of F) if (b !== a && !b.leap && b.alive && !b.gone) { this.clearLanding(a, b); if (b.kind !== 'eel' && a.y < b.y + b.tall && b.y < a.y + a.tall) this.shove(a, b); }
+      if (a.leap) { for (const b of F) if (b !== a && !b.leap && b.alive && !b.gone) { this.clearLanding(a, b); if (b.kind !== 'boss' && a.y < b.y + b.tall && b.y < a.y + a.tall) this.shove(a, b); }
         for (let j = i + 1; j < F.length; j++) { const b = F[j]; if (b.leap && a.y < b.y + b.tall && b.y < a.y + a.tall) this.shove(a, b); } if (a.y < 1.85) this.meet(a, true); continue; }
       for (let j = 0; j < F.length; j++) {
         const b = F[j];
         if (j === i || b.gone || b.leap || !b.alive) continue;
         this.apart(a, b);
       }
-      if (this.boardFly?.done) { const t = this.boardFly.to, dx = a.pos.x - t.x, dz = a.pos.z - t.z, d = Math.hypot(dx, dz) || 1, need = 1.4 + a.r + (a.parts.length ? 0.4 : 0); if (d < need && a.kind !== 'eel') { a.pos.x = t.x + (dx / d) * need; a.pos.z = t.z + (dz / d) * need; a.settle(); } }
+      if (this.boardFly?.done) { const t = this.boardFly.to, dx = a.pos.x - t.x, dz = a.pos.z - t.z, d = Math.hypot(dx, dz) || 1, need = 1.4 + a.r + (a.parts.length ? 0.4 : 0); if (d < need && a.kind !== 'boss') { a.pos.x = t.x + (dx / d) * need; a.pos.z = t.z + (dz / d) * need; a.settle(); } }
       this.meet(a);
     }
-    for (let i = F.length - 1; i >= 0; i--) { if (F[i].gone) F.splice(i, 1); else { if (!F[i].leap && F[i].state !== 'whoosh') F[i].settle(); F[i].place(); } }
+    for (let i = F.length - 1; i >= 0; i--) { if (F[i].gone) F.splice(i, 1); else { if (!F[i].leap && F[i].state !== 'whoosh') F[i].settle(); F[i].place(dt); } }
   }
   /** Keeps two creatures from standing in each other, circle by circle. */
   apart(a, b) {
-    const eel = a.kind === 'eel' || b.kind === 'eel';
-    if (a.kind === 'eel' && b.kind === 'eel') return;
-    const heavy = (f) => (f.kind === 'eel' ? 0 : f.push), sum = heavy(a) + heavy(b) || 1, wa = heavy(a) / sum, wb = heavy(b) / sum;
+    const sum = a.push + b.push || 1, wa = a.push / sum, wb = b.push / sum;
     let ax = 0, az = 0, bx = 0, bz = 0;
     const A = a.circles(), B = b.circles();
     for (const c of A) for (const d of B) {
@@ -390,7 +456,6 @@ export class Game {
     }
     if (ax || az) { a.pos.x += ax; a.pos.z += az; a.settle(); }
     if (bx || bz) { b.pos.x += bx; b.pos.z += bz; b.settle(); }
-    return eel;
   }
   /** Moves one creature fully out of another that is passing through in the air. */
   shove(a, b) {
@@ -409,28 +474,30 @@ export class Game {
     for (const c of b.circles()) {
       const dx = c.x - t.x, dz = c.z - t.z, l = Math.hypot(dx, dz) || 1e-3, over = c.r + a.r + 0.45 - l;
       if (over <= 0) continue;
-      if (b.kind === 'eel') { t.x -= (dx / l) * over * 0.3; t.z -= (dz / l) * over * 0.3; } else { b.pos.x += (dx / l) * over * 0.3; b.pos.z += (dz / l) * over * 0.3; b.settle(); }
+      if (b.kind === 'boss') { t.x -= (dx / l) * over * 0.3; t.z -= (dz / l) * over * 0.3; } else { b.pos.x += (dx / l) * over * 0.3; b.pos.z += (dz / l) * over * 0.3; b.settle(); }
       return;
     }
   }
   /** The mouse's own circles: the body, then along the cannon. */
   bodyCircles() {
     const p = this.player, s = Math.sin(p.aim), c = Math.cos(p.aim), B = this.body ?? (this.body = [{}, {}, {}]);
-    Object.assign(B[0], { x: p.pos.x, z: p.pos.z, r: this.over ? 0.8 : REACH }); Object.assign(B[1], { x: p.pos.x + s * 0.8, z: p.pos.z + c * 0.8, r: 0.24 }); Object.assign(B[2], { x: p.pos.x + s * 1.24, z: p.pos.z + c * 1.24, r: 0.24 });
-    if (this.over) { B[1].r = B[2].r = 0; B[1].x = B[2].x = p.pos.x; B[1].z = B[2].z = p.pos.z; }
+    Object.assign(B[0], { x: p.pos.x, z: p.pos.z, r: this.over && !this.won ? 0.8 : REACH }); Object.assign(B[1], { x: p.pos.x + s * 0.8, z: p.pos.z + c * 0.8, r: 0.24 }); Object.assign(B[2], { x: p.pos.x + s * 1.24, z: p.pos.z + c * 1.24, r: 0.24 });
+    if (this.over && !this.won) { B[1].r = B[2].r = 0; B[1].x = B[2].x = p.pos.x; B[1].z = B[2].z = p.pos.z; }
     return B;
   }
   holdOff() {
-    const p = this.player;
+    const p = this.player, m = this.hero.head.g.matrixWorld.elements, off = this.over ? null : { x: m[12] + m[4] * 0.35 - this.hero.torso.position.x, z: m[14] + m[6] * 0.35 - this.hero.torso.position.z };
+    // The head leans out ahead of the feet, and the ears stand off it.
+    if (off && Math.hypot(off.x, off.z) < 0.7) { const c = { x: p.pos.x + off.x, z: p.pos.z + off.z }, x = c.x, z = c.z; if (this.market.collide(c, 0.45, { low: false })) { p.pos.x += c.x - x; p.pos.z += c.z - z; } }
     for (let k = 0; k < 2; k++) for (const i of [0, 1, 2]) {
       const c = this.bodyCircles()[i], x = c.x, z = c.z;
-      const n = c.r && this.market.collide(c, c.r);
+      const n = c.r && this.market.collide(c, i || this.over ? c.r : 0.54);      // room for the ears
       if (n) { p.pos.x += c.x - x; p.pos.z += c.z - z; const v = p.slide.x * n.x + p.slide.z * n.z; if (v < 0) { p.slide.x -= n.x * v * 1.3; p.slide.z -= n.z * v * 1.3; } }
     }
   }
   meet(f, landing = false) {
     if (f.y > 1.85 || f.state === 'wait') return;
-    const p = this.player, wf = f.kind === 'eel' || landing ? 0 : 0.4 * f.push;
+    const p = this.player, wf = landing ? 0 : 0.4 * f.push;
     let hurts = false, hx = 0, hz = 0;
     for (const c of f.circles()) for (let i = 0; i < 3; i++) {
       const m = this.bodyCircles()[i];
@@ -440,7 +507,7 @@ export class Game {
       const nx = dx / d, nz = dz / d;
       p.pos.x += nx * over * (1 - wf); p.pos.z += nz * over * (1 - wf); f.pos.x -= nx * over * wf; f.pos.z -= nz * over * wf; c.x -= nx * over * wf; c.z -= nz * over * wf;
       // Only a touch on the mouse itself costs scarf; the cannon just gets shoved.
-      if (i === 0 && f.harm && !landing && (f.kind !== 'eel' || c.i < 6)) { hurts = true; hx = dx; hz = dz; }
+      if (i === 0 && (f.kind === 'boss' ? c.hot : f.harm) && !landing) { hurts = true; hx = dx; hz = dz; }
     }
     this.holdOff(); if (!landing) f.settle();
     if (hurts) this.hurt(hx, hz);
@@ -456,7 +523,7 @@ export class Game {
         if (dead) break;
         for (const b of this.pearls) if (Math.hypot(b.x - s.x, b.z - s.z) < b.r + 0.24) { b.life = 0; this.sparkle(b.x, b.y, b.z, 6); this.say('ping', b.x); this.score++; this.showScore(); dead = true; break; }
         if (dead) break;
-        const c = { x: s.x, z: s.z }, n = this.market.collide(c, 0.1, { low: false });
+        const c = { x: s.x, z: s.z }, over = this.boss?.alive && s.z < -5.4 && Math.abs(s.x - this.boss.pos.x) < 4, n = !over && this.market.collide(c, 0.1, { low: false });
         if (n) { this.struck(s, n.kind); this.market.blast(s.x, s.z, 1.3, 3); dead = true; }
       }
       if (dead) S.splice(i, 1);
@@ -501,7 +568,7 @@ export class Game {
   }
 
   rollYarn() {
-    const h = [...HEAPS].sort((a, b) => this.away(a) - this.away(b))[1], a = Math.atan2(this.player.pos.x - h.x, this.player.pos.z - h.z), d = h.r + 0.5;
+    const h = [...this.market.heaps].sort((a, b) => this.away(a) - this.away(b))[1], a = Math.atan2(this.player.pos.x - h.x, this.player.pos.z - h.z), d = h.r + 0.5;
     this.yarn = { x: h.x + Math.sin(a) * d, z: h.z + Math.cos(a) * d, y: 0.34, vx: Math.sin(a) * 4.6, vz: Math.cos(a) * 4.6 };
     this.market.collide(this.yarn, 0.36);
     this.yarnMesh.visible = true; this.yarnMesh.quaternion.identity();
@@ -510,14 +577,14 @@ export class Game {
     const y = this.yarn, p = this.player;
     if (!y) return;
     const f = Math.exp(-0.9 * dt); y.vx *= f; y.vz *= f;
-    y.x += y.vx * dt; y.z += y.vz * dt;
+    y.x += (y.vx + this.market.carry(y.x, y.z)) * dt; y.z += y.vz * dt;
     const n = this.market.collide(y, 0.36);
     if (n) { const v = y.vx * n.x + y.vz * n.z; if (v < 0) { y.vx -= 1.6 * v * n.x; y.vz -= 1.6 * v * n.z; } }
     const v = Math.hypot(y.vx, y.vz), m = this.yarnMesh;
     m.position.set(y.x, 0.352, y.z);
     if (v > 0.01) { this.axis ??= new THREE.Vector3(); this.turnQ ??= new THREE.Quaternion(); m.quaternion.premultiply(this.turnQ.setFromAxisAngle(this.axis.set(y.vz / v, 0, -y.vx / v), (v * dt) / 0.34)); }
     if (!this.over && Math.hypot(y.x - p.pos.x, y.z - p.pos.z) < 0.36 + REACH) {
-      this.yarn = null; m.visible = false; this.lives = Math.min(LIVES, this.lives + 1); this.hero.lives = this.lives; this.say('knit');
+      this.yarn = null; m.visible = false; this.lives = Math.min(LIVES, this.lives + 1); this.hero.lives = this.lives; this.healed = 1; this.say('knit');
     }
   }
   moveScraps(dt) {
