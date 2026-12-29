@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <title>Unknown Game</title>
+    <meta name="description" content="A mouse, a scarf and a cannon in a fish market after closing time." />
+    <meta name="theme-color" content="#02060a" />
+    <link rel="icon" href="data:," />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #02060a; overscroll-behavior: none; }
+      canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; cursor: crosshair; opacity: 0; transition: opacity 0.35s; user-select: none; -webkit-user-select: none; }
+      .ready canvas { opacity: 1; }
+      #hint { position: fixed; inset: auto 0 max(5vh, env(safe-area-inset-bottom)); margin: 0; text-align: center; pointer-events: none; color: #fff; font: 600 clamp(15px, 1.9vmin + 6px, 22px)/1.4 ui-rounded, "Avenir Next", "Segoe UI", system-ui, sans-serif; text-shadow: 0 0 3px #000, 0 1px 3px #000, 0 0 12px #000c; opacity: 0; transition: opacity 0.4s; }
+      #hint.on { opacity: 1; }
+      .thumb { position: fixed; left: -44px; top: -44px; width: 88px; height: 88px; border-radius: 50%; border: 2px solid #ffffff59; box-sizing: border-box; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
+      .thumb i { position: absolute; left: 26px; top: 26px; width: 32px; height: 32px; border-radius: 50%; background: #ffffff66; }
+      .thumb.on { opacity: 1; }
+    </style>
+    <script type="importmap">
+      { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+    </script>
+  </head>
+  <body>
+    <canvas id="game" aria-label="A mouse with a scarf and a cannon in a fish market at night"></canvas>
+    <p id="hint" role="status"></p>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

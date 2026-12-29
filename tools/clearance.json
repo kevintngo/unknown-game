@@ -1,0 +1,9 @@
+{
+  "loose": ["market"],
+  "ignore": ["spray", "foam-beads", "sparks", "smoke", "muzzle-flash", "shots", "lamp-beam"],
+  "meant": [
+    { "a": "crushed-ice*", "b": "crushed-ice*", "upTo": 0.17, "why": "Chunks lie packed together in the heaps and boxes", "approved": false },
+    { "a": "crushed-ice*", "b": "ice-*", "upTo": 0.17, "why": "The surface under the chunks fills the heap", "approved": false },
+    { "a": "shell-shards*", "b": "*", "upTo": 0.12, "why": "Thumbnail-sized debris is not kept apart from other debris", "approved": false }
+  ]
+}
